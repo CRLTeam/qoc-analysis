@@ -6,28 +6,28 @@ The python tools require python3.
 
 To run the tools, you will need to install the requirements:
 
-'''bash
+```bash
 pip install -r requirements.txt
-'''
+```
 
-To run the tools"
+To run the tools:
 
-'''bash
+```bash
 cd python-tools
 python3 Synthetic_Data.py \
         --workbook "Industry_Benchmarks.xlsx" \
         --records-per-sector 1000 \
         --output synthetic_data.csv \
         --seed 2026
-'''
+```
 
 You will have to manually add the output .csv data into the spreadsheet.
 
 Then you can run:
 
-'''bash
+```bash
 python3 Calculate_Likert.py
-'''
+```
 
 ## R code
 
