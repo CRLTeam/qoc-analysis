@@ -9,13 +9,19 @@
 # here (or needed) -- only centering/scaling, so dimensions with different
 # spreads contribute comparably to the PCA.
 # =============================================================================
-# Outputs:
+# Outputs (always):
 #   1. pca_likert_mapping_scree_plot.png
 #   2. pca_likert_mapping_scatter_by_sector.png
-#   3. pca_likert_mapping_loadings.csv
-#   4. pca_likert_mapping_scores.csv
-#   5. pca_likert_mapping_variance_explained.csv
-#   6. pca_likert_mapping_normalization_check.csv
+#   3. pca_likert_mapping_security_by_sector_violin.png
+#   4. pca_likert_mapping_security_heatmap.png
+#   5. pca_likert_mapping_loadings.csv
+#   6. pca_likert_mapping_scores.csv
+#   7. pca_likert_mapping_variance_explained.csv
+#   8. pca_likert_mapping_normalization_check.csv
+# Outputs (when highlight_org is set):
+#   9. pca_likert_mapping_org_radar.png
+#  10. pca_likert_mapping_org_gap_chart.png
+#  11. pca_likert_mapping_org_sector_rank.png
 # =============================================================================
 
 required_packages <- c(
@@ -40,10 +46,14 @@ suppressPackageStartupMessages({
 
 # ---- 1. File settings ---------------------------------------------------------
 # The default assumes this script and Industry_Benchmarks.xlsx are in the same directory.
-workbook_path <- "../QoCSIndustry_Benchmarks.xlsx"
+workbook_path <- "../Industry_Benchmarks.xlsx"
 worksheet_name <- "Likert Mapping"
 output_directory <- "."
 label_organizations <- FALSE
+
+# Set to the exact organization name to highlight it in the scatter plot,
+# or leave as NA to highlight nothing.
+highlight_org <- NA   # e.g. "Apex Capital"
 
 if (!file.exists(workbook_path)) {
   stop(
@@ -114,7 +124,7 @@ analysis_data <- raw_data |>
   transmute(
     organization = as.character(organization),
     sector = as.factor(sector),
-    maturity_level = as.factor(maturity),
+    maturity_level = factor(maturity, levels = c("Low", "Medium", "Mature")),
     mttd_hours = to_numeric(mttd_hours),
     mttr_hours = to_numeric(mttr_hours),
     residual_risk = to_numeric(residual_risk),
@@ -213,10 +223,15 @@ pca_fit <- prcomp(
   scale. = FALSE
 )
 
-# Orient PC1 so positive scores generally indicate stronger posture.
+# Orient PC1 and PC2 so positive scores generally indicate stronger posture
+# (better security → right on x-axis, up on y-axis).
 if (mean(pca_fit$rotation[, 1], na.rm = TRUE) < 0) {
   pca_fit$rotation[, 1] <- -pca_fit$rotation[, 1]
   pca_fit$x[, 1] <- -pca_fit$x[, 1]
+}
+if (mean(pca_fit$rotation[, 2], na.rm = TRUE) < 0) {
+  pca_fit$rotation[, 2] <- -pca_fit$rotation[, 2]
+  pca_fit$x[, 2] <- -pca_fit$x[, 2]
 }
 
 # ---- 6. Variance explained and scree plot ------------------------------------
@@ -254,7 +269,7 @@ scree_plot <- ggplot(
     x = "Principal component",
     y = "Variance explained (%)"
   ) +
-  theme_minimal(base_size = 12) +
+  theme_minimal(base_size = 13) +
   theme(
     panel.grid.minor = element_blank(),
     axis.text.x = element_text(angle = 45, hjust = 1)
@@ -300,29 +315,171 @@ scatter_plot <- ggplot(
   geom_hline(yintercept = 0, linewidth = 0.35, linetype = "dashed") +
   geom_vline(xintercept = 0, linewidth = 0.35, linetype = "dashed") +
   geom_point(alpha = 0.72, size = 1.8) +
+  stat_ellipse(aes(group = maturity_level), type = "norm", level = 0.68,
+               linewidth = 0.8, show.legend = FALSE) +
   facet_wrap(~ sector, scales = "fixed") +
   labs(
     title = "PCA Scores by Sector",
-    subtitle = "From Industry_Benchmarks.xlsx 'Likert Mapping' sheet; centered and scaled",
+    subtitle = paste("From Industry_Benchmarks.xlsx 'Likert Mapping' sheet; highlighting", highlight_org),
     x = paste0("PC1: overall posture dimension (", pc1_percent, "% variance)"),
     y = paste0("PC2: secondary posture dimension (", pc2_percent, "% variance)"),
     colour = "Maturity level"
   ) +
-  theme_minimal(base_size = 11) +
+  theme_minimal(base_size = 15) +
   theme(
     panel.grid.minor = element_blank(),
     legend.position = "bottom",
-    strip.text = element_text(face = "bold")
+    strip.text = element_text(face = "bold", size = 14)
   )
 
 if (label_organizations) {
   scatter_plot <- scatter_plot +
     geom_text_repel(
       aes(label = organization),
-      size = 2.3,
+      size = 3.3,
       max.overlaps = 30,
       show.legend = FALSE
     )
+}
+
+if (!is.na(highlight_org)) {
+  highlight_data <- score_data[score_data$organization == highlight_org, ]
+  if (nrow(highlight_data) == 0) {
+    warning("highlight_org '", highlight_org, "' was not found in the data.")
+  } else {
+    org_sector   <- as.character(highlight_data$sector[1])
+    org_maturity <- as.character(highlight_data$maturity_level[1])
+
+    # Peers within the same sector and maturity level (excluding highlighted org)
+    peers_idx <- which(
+      as.character(score_data$sector)         == org_sector   &
+      as.character(score_data$maturity_level) == org_maturity &
+      score_data$organization                 != highlight_org
+    )
+
+    if (length(peers_idx) > 0) {
+      # Target: top-quartile peers by combined PC1 + PC2 (upper-right of cluster)
+      peer_combined <- score_data$PC1[peers_idx] + score_data$PC2[peers_idx]
+      if (length(peers_idx) >= 4) {
+        q75          <- quantile(peer_combined, 0.75, na.rm = TRUE)
+        top_peer_idx <- peers_idx[peer_combined >= q75]
+      } else {
+        top_peer_idx <- peers_idx
+      }
+
+      target_pc1 <- mean(score_data$PC1[top_peer_idx], na.rm = TRUE)
+      target_pc2 <- mean(score_data$PC2[top_peer_idx], na.rm = TRUE)
+      org_pc1    <- highlight_data$PC1[1]
+      org_pc2    <- highlight_data$PC2[1]
+
+      dx          <- target_pc1 - org_pc1
+      dy          <- target_pc2 - org_pc2
+      dist_target <- sqrt(dx^2 + dy^2)
+
+      if (dist_target > 0.05) {
+        dir_vec <- c(dx, dy) / dist_target
+
+        # --- Gap analysis in original Likert space ---
+        avail_dims <- names(pca_input_raw)
+        org_row    <- which(analysis_complete$organization == highlight_org)[1]
+        org_likert <- as.numeric(pca_input_raw[org_row, avail_dims])
+        names(org_likert) <- avail_dims
+
+        peer_likert <- colMeans(
+          pca_input_raw[top_peer_idx, avail_dims, drop = FALSE], na.rm = TRUE
+        )
+
+        # Positive gap = room for improvement toward the peer target
+        gap <- peer_likert - org_likert
+
+        # Projection of each dimension's PC1/PC2 loading onto the target direction
+        projection <- vapply(avail_dims, function(d) {
+          sem <- semantic_names[d]
+          if (sem %in% rownames(pca_fit$rotation))
+            sum(pca_fit$rotation[sem, 1:2] * dir_vec)
+          else
+            0
+        }, numeric(1))
+        names(projection) <- avail_dims
+
+        # Impact: gap × projection — large positive value = most leverage
+        impact   <- gap * projection
+        pos_imp  <- sort(impact[impact > 0], decreasing = TRUE)
+        top_dims <- names(pos_imp)[seq_len(min(3, length(pos_imp)))]
+
+        dim_display <- c(
+          "mttd_hours"                             = "MTTD",
+          "mttr_hours"                             = "MTTR",
+          "residual_risk"                          = "Residual Risk",
+          "vulnerability"                          = "Vulnerability",
+          "pen_test_remaining_issues"              = "Pen Test Issues",
+          "cybersecurity_percent_of_it_budget"     = "Cyber IT Budget",
+          "cybersecurity_percent_of_total_revenue" = "Cyber Revenue %",
+          "cyber_training_frequency_months"        = "Training Frequency",
+          "multiple_frameworks_percent"            = "Frameworks",
+          "privacy_framework_percent"              = "Privacy Framework"
+        )
+
+        improve_text <- paste0(
+          highlight_org, " — Improve:\n",
+          paste(unname(dim_display[top_dims]), collapse = ", ")
+        )
+
+        # Arrow stops just short of the target point
+        shrink <- min(0.15, dist_target * 0.1)
+        arrow_df <- data.frame(
+          x      = org_pc1,
+          y      = org_pc2,
+          xend   = target_pc1 - shrink * dir_vec[1],
+          yend   = target_pc2 - shrink * dir_vec[2],
+          sector = highlight_data$sector[1]
+        )
+
+        # Annotation pinned to the bottom of the panel, centred horizontally
+        annot_df <- data.frame(
+          x      = 0,
+          y      = -Inf,
+          label  = improve_text,
+          sector = highlight_data$sector[1]
+        )
+
+        scatter_plot <- scatter_plot +
+          geom_segment(
+            data = arrow_df,
+            aes(x = x, y = y, xend = xend, yend = yend),
+            arrow = arrow(length = unit(0.25, "cm"), type = "closed"),
+            colour = "black", linewidth = 0.9,
+            inherit.aes = FALSE
+          ) +
+          geom_label(
+            data = annot_df,
+            aes(x = x, y = y, label = label),
+            fill = "lightyellow", colour = "black",
+            size = 3.5, fontface = "italic",
+            label.padding = unit(0.3, "lines"),
+            vjust = 0, hjust = 0.5,
+            inherit.aes = FALSE
+          )
+      }
+    }
+
+    # Highlighted point and org name label
+    scatter_plot <- scatter_plot +
+      geom_point(
+        data = highlight_data,
+        colour = "black", fill = "yellow", shape = 21,
+        size = 4, stroke = 1.2,
+        show.legend = FALSE
+      ) +
+      geom_label_repel(
+        data = highlight_data,
+        aes(label = organization),
+        colour = "black", fill = "yellow",
+        fontface = "bold", size = 4.5,
+        box.padding = 0.5, point.padding = 0.4,
+        show.legend = FALSE
+      )
+  }
 }
 
 ggsave(
@@ -333,7 +490,325 @@ ggsave(
   dpi = 300
 )
 
-# ---- 8. Console output --------------------------------------------------------
+# ---- 8. Security posture by sector: violin + box plot -------------------------
+# Sectors ordered weakest to strongest by median PC1 so the chart reads left-to-right.
+sector_order <- score_data |>
+  group_by(sector) |>
+  summarise(median_pc1 = median(PC1, na.rm = TRUE), .groups = "drop") |>
+  arrange(median_pc1) |>
+  pull(sector) |>
+  as.character()
+
+violin_data <- score_data |>
+  mutate(sector = factor(as.character(sector), levels = sector_order))
+
+violin_plot <- ggplot(violin_data, aes(x = sector, y = PC1, fill = sector)) +
+  geom_violin(trim = FALSE, alpha = 0.55, show.legend = FALSE) +
+  geom_boxplot(width = 0.12, outlier.size = 1.2, alpha = 0.85, show.legend = FALSE) +
+  geom_hline(yintercept = 0, linewidth = 0.4, linetype = "dashed", colour = "grey40") +
+  labs(
+    title = "Security Posture Distribution by Sector",
+    subtitle = paste0("PC1 scores (", pc1_percent, "% variance); higher = stronger posture; ordered by median"),
+    x = NULL,
+    y = paste0("PC1 (", pc1_percent, "% variance explained)")
+  ) +
+  theme_minimal(base_size = 15) +
+  theme(
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_text(angle = 35, hjust = 1)
+  )
+
+ggsave(
+  output_file("pca_likert_mapping_security_by_sector_violin.png"),
+  violin_plot,
+  width = 11,
+  height = 7,
+  dpi = 300
+)
+
+# ---- 9. Security heat map: sectors x dimensions --------------------------------
+dim_labels_heatmap <- c(
+  "mttd_hours"                             = "MTTD",
+  "mttr_hours"                             = "MTTR",
+  "residual_risk"                          = "Residual Risk",
+  "vulnerability"                          = "Vulnerability",
+  "pen_test_remaining_issues"              = "Pen Test Issues",
+  "cybersecurity_percent_of_it_budget"     = "Cyber IT Budget",
+  "cybersecurity_percent_of_total_revenue" = "Cyber Revenue %",
+  "cyber_training_frequency_months"        = "Training Frequency",
+  "multiple_frameworks_percent"            = "Frameworks",
+  "privacy_framework_percent"              = "Privacy Framework"
+)
+
+avail_heatmap_dims <- intersect(names(dim_labels_heatmap), names(pca_input_raw))
+
+# Build long format without an extra package dependency
+heatmap_long <- do.call(rbind, lapply(avail_heatmap_dims, function(d) {
+  data.frame(
+    sector    = as.character(analysis_complete$sector),
+    dimension = unname(dim_labels_heatmap[d]),
+    score     = as.numeric(pca_input_raw[[d]]),
+    stringsAsFactors = FALSE
+  )
+}))
+
+heatmap_summary <- heatmap_long |>
+  group_by(sector, dimension) |>
+  summarise(mean_score = mean(score, na.rm = TRUE), .groups = "drop") |>
+  mutate(
+    sector    = factor(sector, levels = sector_order),
+    dimension = factor(
+      dimension,
+      levels = rev(unname(dim_labels_heatmap[avail_heatmap_dims]))
+    ),
+    text_col = ifelse(abs(mean_score - 4.5) > 1.5, "white", "grey10")
+  )
+
+heatmap_plot <- ggplot(heatmap_summary, aes(x = sector, y = dimension, fill = mean_score)) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_text(
+    aes(label = sprintf("%.1f", mean_score), colour = text_col),
+    size = 3.5, fontface = "bold"
+  ) +
+  scale_colour_identity() +
+  scale_fill_gradient2(
+    low      = "#d73027",
+    mid      = "#fee08b",
+    high     = "#1a9850",
+    midpoint = 4.5,
+    limits   = c(2, 7),
+    name     = "Mean\nLikert\nscore"
+  ) +
+  labs(
+    title    = "Mean Security Score by Sector and Dimension",
+    subtitle = "1–7 scale; higher = stronger posture; sectors ordered by overall PC1 median",
+    x        = NULL,
+    y        = NULL
+  ) +
+  theme_minimal(base_size = 15) +
+  theme(
+    panel.grid      = element_blank(),
+    axis.text.x     = element_text(angle = 35, hjust = 1),
+    legend.position = "right"
+  )
+
+ggsave(
+  output_file("pca_likert_mapping_security_heatmap.png"),
+  heatmap_plot,
+  width = 13,
+  height = 7,
+  dpi = 300
+)
+
+# ---- 10. Single-organisation comparison charts --------------------------------
+# Generated only when highlight_org is set and found in the data.
+if (!is.na(highlight_org) && highlight_org %in% analysis_complete$organization) {
+
+  org_comp_sector  <- as.character(
+    analysis_complete$sector[analysis_complete$organization == highlight_org][1]
+  )
+  org_comp_row     <- which(analysis_complete$organization == highlight_org)[1]
+  sector_comp_rows <- which(as.character(analysis_complete$sector) == org_comp_sector)
+
+  n_comp_dims    <- length(avail_heatmap_dims)
+  comp_dim_names <- unname(dim_labels_heatmap[avail_heatmap_dims])
+
+  org_comp_scores   <- as.numeric(pca_input_raw[org_comp_row,  avail_heatmap_dims])
+  sector_comp_means <- colMeans(
+    pca_input_raw[sector_comp_rows, avail_heatmap_dims, drop = FALSE], na.rm = TRUE
+  )
+  sector_comp_q25   <- apply(
+    pca_input_raw[sector_comp_rows, avail_heatmap_dims, drop = FALSE], 2,
+    quantile, 0.25, na.rm = TRUE
+  )
+  sector_comp_q75   <- apply(
+    pca_input_raw[sector_comp_rows, avail_heatmap_dims, drop = FALSE], 2,
+    quantile, 0.75, na.rm = TRUE
+  )
+
+  # --- 10a. Radar chart: org vs sector ------------------------------------------
+  theta_comp <- seq(pi / 2, pi / 2 - 2 * pi, length.out = n_comp_dims + 1)[-(n_comp_dims + 1)]
+
+  to_radar_xy  <- function(scores) {
+    data.frame(x = scores * cos(theta_comp), y = scores * sin(theta_comp))
+  }
+  close_radar  <- function(df) rbind(df, df[1, ])
+
+  org_rxy   <- close_radar(to_radar_xy(org_comp_scores))
+  mean_rxy  <- close_radar(to_radar_xy(sector_comp_means))
+  q75_rxy   <- close_radar(to_radar_xy(sector_comp_q75))
+  q25_rxy   <- close_radar(to_radar_xy(sector_comp_q25))
+
+  radar_grid_ang  <- seq(0, 2 * pi, length.out = 200)
+  radar_grid_circ <- do.call(rbind, lapply(c(2, 4, 6), function(r) {
+    data.frame(
+      x = r * cos(radar_grid_ang),
+      y = r * sin(radar_grid_ang),
+      r = as.character(r)
+    )
+  }))
+
+  label_r_radar  <- 7.8
+  radar_spoke_df <- data.frame(
+    xend  = 7 * cos(theta_comp),
+    yend  = 7 * sin(theta_comp),
+    lx    = label_r_radar * cos(theta_comp),
+    ly    = label_r_radar * sin(theta_comp),
+    label = comp_dim_names,
+    hjust = ifelse(cos(theta_comp) >  0.1, 0, ifelse(cos(theta_comp) < -0.1, 1, 0.5)),
+    vjust = ifelse(sin(theta_comp) >  0.1, 0, ifelse(sin(theta_comp) < -0.1, 1, 0.5)),
+    stringsAsFactors = FALSE
+  )
+
+  score_ref_comp <- data.frame(
+    x     = c(2, 4, 6) * cos(theta_comp[1]),
+    y     = c(2, 4, 6) * sin(theta_comp[1]),
+    label = c("2", "4", "6")
+  )
+
+  radar_plot <- ggplot() +
+    geom_path(data = radar_grid_circ,
+              aes(x = x, y = y, group = r), colour = "grey85", linewidth = 0.3) +
+    geom_segment(data = radar_spoke_df,
+                 aes(x = 0, y = 0, xend = xend, yend = yend),
+                 colour = "grey80", linewidth = 0.3) +
+    geom_polygon(data = q75_rxy, aes(x = x, y = y), fill = "steelblue", alpha = 0.18) +
+    geom_path(data    = q25_rxy, aes(x = x, y = y),
+              colour = "steelblue", linewidth = 0.5, linetype = "dotted") +
+    geom_path(data    = mean_rxy, aes(x = x, y = y),
+              colour = "steelblue", linewidth = 1.0, linetype = "dashed") +
+    geom_point(data   = mean_rxy[-nrow(mean_rxy), ], aes(x = x, y = y),
+               colour = "steelblue", size = 1.8) +
+    geom_polygon(data = org_rxy, aes(x = x, y = y), fill = "#e6550d", alpha = 0.15) +
+    geom_path(data    = org_rxy, aes(x = x, y = y), colour = "#e6550d", linewidth = 1.3) +
+    geom_point(data   = org_rxy[-nrow(org_rxy), ], aes(x = x, y = y),
+               colour = "#e6550d", size = 2.5) +
+    geom_text(data = radar_spoke_df,
+              aes(x = lx, y = ly, label = label, hjust = hjust, vjust = vjust),
+              size = 3.5) +
+    geom_text(data = score_ref_comp, aes(x = x, y = y, label = label),
+              colour = "grey50", size = 2.8, hjust = -0.3) +
+    coord_equal(
+      xlim = c(-label_r_radar * 1.4, label_r_radar * 1.4),
+      ylim = c(-label_r_radar * 1.4, label_r_radar * 1.4)
+    ) +
+    labs(
+      title    = paste0(highlight_org, ": Security Posture vs ", org_comp_sector, " Sector"),
+      subtitle = paste0(
+        highlight_org, " (orange)  |  Sector mean (blue dashed)  |  ",
+        "Shaded = within sector 75th percentile  |  Dotted = 25th percentile"
+      )
+    ) +
+    theme_void(base_size = 15) +
+    theme(
+      plot.title    = element_text(face = "bold", hjust = 0.5, size = 16),
+      plot.subtitle = element_text(hjust = 0.5, colour = "grey40", size = 11),
+      plot.margin   = margin(10, 10, 10, 10)
+    )
+
+  ggsave(
+    output_file("pca_likert_mapping_org_radar.png"),
+    radar_plot,
+    width  = 10,
+    height = 10,
+    dpi    = 300
+  )
+
+  # --- 10b. Diverging bar chart: gap vs sector mean ----------------------------
+  gap_df <- data.frame(
+    dimension = comp_dim_names,
+    gap       = org_comp_scores - sector_comp_means,
+    stringsAsFactors = FALSE
+  )
+  gap_df$dimension <- factor(gap_df$dimension,
+                              levels = gap_df$dimension[order(gap_df$gap)])
+  gap_df$direction <- ifelse(gap_df$gap >= 0, "Above sector mean", "Below sector mean")
+
+  gap_plot <- ggplot(gap_df, aes(x = dimension, y = gap, fill = direction)) +
+    geom_col(width = 0.65, show.legend = TRUE) +
+    geom_hline(yintercept = 0, linewidth = 0.6, colour = "grey30") +
+    geom_text(
+      aes(label = sprintf("%+.2f", gap),
+          hjust = ifelse(gap >= 0, -0.15, 1.15)),
+      size = 3.5, colour = "grey20"
+    ) +
+    coord_flip(clip = "off") +
+    scale_fill_manual(
+      values = c("Above sector mean" = "#1a9850", "Below sector mean" = "#d73027"),
+      name   = NULL
+    ) +
+    scale_y_continuous(expand = expansion(mult = c(0.25, 0.25))) +
+    labs(
+      title    = paste0(highlight_org, ": Score Gap vs ", org_comp_sector, " Sector Mean"),
+      subtitle = "Positive = above sector average; negative = below; sorted by gap",
+      x        = NULL,
+      y        = "Score difference (1–7 Likert scale)"
+    ) +
+    theme_minimal(base_size = 15) +
+    theme(
+      panel.grid.minor   = element_blank(),
+      panel.grid.major.y = element_blank(),
+      legend.position    = "bottom"
+    )
+
+  ggsave(
+    output_file("pca_likert_mapping_org_gap_chart.png"),
+    gap_plot,
+    width  = 10,
+    height = 7,
+    dpi    = 300
+  )
+
+  # --- 10c. Ranked position chart -----------------------------------------------
+  sector_rank_data <- score_data[as.character(score_data$sector) == org_comp_sector, ] |>
+    arrange(PC1) |>
+    mutate(
+      rank         = seq_len(n()),
+      is_highlight = organization == highlight_org
+    )
+
+  org_rank_pos   <- sector_rank_data$rank[sector_rank_data$is_highlight]
+  n_sector_orgs  <- nrow(sector_rank_data)
+  org_percentile <- round(100 * (org_rank_pos - 1) / max(n_sector_orgs - 1, 1))
+
+  rank_plot <- ggplot(sector_rank_data, aes(x = rank, y = PC1)) +
+    geom_segment(
+      aes(xend = rank, y = min(PC1) - 0.3, yend = PC1),
+      colour = "grey75", linewidth = 0.5
+    ) +
+    geom_point(aes(colour = is_highlight, size = is_highlight), show.legend = FALSE) +
+    geom_text(
+      data  = sector_rank_data[sector_rank_data$is_highlight, ],
+      aes(label = paste0(organization, "\n(", org_percentile, "th percentile)")),
+      hjust = -0.1, vjust = 0.5, size = 3.5, fontface = "bold", colour = "#e6550d"
+    ) +
+    scale_colour_manual(values = c("FALSE" = "steelblue", "TRUE" = "#e6550d")) +
+    scale_size_manual(values   = c("FALSE" = 2.0,         "TRUE" = 4.5)) +
+    scale_x_continuous(breaks  = seq_len(n_sector_orgs)) +
+    coord_flip(clip = "off") +
+    labs(
+      title    = paste0(highlight_org, ": Overall Security Rank in ", org_comp_sector, " Sector"),
+      subtitle = paste0("Ranked by PC1 (", pc1_percent, "% variance); ",
+                        n_sector_orgs, " organisations in sector"),
+      x        = "Rank (1 = lowest posture)",
+      y        = paste0("PC1 (", pc1_percent, "% variance explained)")
+    ) +
+    theme_minimal(base_size = 15) +
+    theme(
+      panel.grid.minor   = element_blank(),
+      panel.grid.major.y = element_blank()
+    )
+
+  ggsave(
+    output_file("pca_likert_mapping_org_sector_rank.png"),
+    rank_plot,
+    width  = 10,
+    height = min(40, max(5, 0.25 * n_sector_orgs + 2)),
+    dpi    = 300
+  )
+}
+
+# ---- 11. Console output -------------------------------------------------------
 cat("\nPCA completed successfully.\n")
 cat("Rows read:", nrow(raw_data), "\n")
 cat("Complete observations used:", nrow(pca_input), "\n")
@@ -352,8 +827,15 @@ print(round(loadings_table[, c("PC1", "PC2")], 3))
 cat("\nFiles created:\n")
 cat("  pca_likert_mapping_scree_plot.png\n")
 cat("  pca_likert_mapping_scatter_by_sector.png\n")
+cat("  pca_likert_mapping_security_by_sector_violin.png\n")
+cat("  pca_likert_mapping_security_heatmap.png\n")
 cat("  pca_likert_mapping_loadings.csv\n")
 cat("  pca_likert_mapping_scores.csv\n")
 cat("  pca_likert_mapping_variance_explained.csv\n")
 cat("  pca_likert_mapping_normalization_check.csv\n")
+if (!is.na(highlight_org) && highlight_org %in% analysis_complete$organization) {
+  cat("  pca_likert_mapping_org_radar.png\n")
+  cat("  pca_likert_mapping_org_gap_chart.png\n")
+  cat("  pca_likert_mapping_org_sector_rank.png\n")
+}
 
